@@ -647,7 +647,6 @@ function HomePage() {
                   <div className="gps-location-text">
                     <span className="gps-location-label">GPS LOCATION</span>
                     <p>{nLatitude.toFixed(6)}, {nLongitude.toFixed(6)}</p>
-                    <span className="gps-location-hint">Coordinates extracted from file metadata</span>
                   </div>
                 </>
               ) : (
