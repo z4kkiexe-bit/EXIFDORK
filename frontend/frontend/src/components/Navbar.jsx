@@ -2,6 +2,26 @@ import { useEffect, useRef, useState } from 'react'
 import './Navbar.css'
 
 const THEME_KEY = 'doxxer-theme'
+const ACK_KEY = 'doxxer-beta-ack' // localStorage: user clicked "I Understand"
+const SEEN_KEY = 'doxxer-beta-seen' // sessionStorage: already auto-opened during this visit
+
+function readFlag(sKind, sKey) {
+  try {
+    const oStore = sKind === 'session' ? window.sessionStorage : window.localStorage
+    return oStore.getItem(sKey) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeFlag(sKind, sKey) {
+  try {
+    const oStore = sKind === 'session' ? window.sessionStorage : window.localStorage
+    oStore.setItem(sKey, '1')
+  } catch {
+    // storage unavailable, the warning will simply show again next time
+  }
+}
 
 function getInitialTheme() {
   try {
@@ -16,6 +36,7 @@ function getInitialTheme() {
 function Navbar() {
   const [sTheme, setTheme] = useState(getInitialTheme)
   const infoDialogRef = useRef(null)
+  const [isAcknowledged, setIsAcknowledged] = useState(() => readFlag('local', ACK_KEY))
 
   function openInfo() {
     infoDialogRef.current?.showModal()
@@ -24,6 +45,23 @@ function Navbar() {
   function closeInfo() {
     infoDialogRef.current?.close()
   }
+
+  function handleAcknowledge() {
+    writeFlag('local', ACK_KEY)
+    setIsAcknowledged(true)
+    closeInfo()
+  }
+
+  // First visit (or anyone who never clicked "I Understand"): open the guide once per visit.
+  useEffect(() => {
+    if (isAcknowledged || readFlag('session', SEEN_KEY)) return
+
+    writeFlag('session', SEEN_KEY)
+
+    const oDialog = infoDialogRef.current
+
+    if (oDialog && !oDialog.open) oDialog.showModal()
+  }, [isAcknowledged])
 
   // clicks on the dark backdrop land on the <dialog> itself
   function handleInfoClick(event) {
@@ -60,6 +98,7 @@ function Navbar() {
           </svg>
           xxer
         </span>
+        <span className="beta-badge" aria-hidden="true">BETA</span>
       </a>
 
       <div className="navbar-right">
@@ -82,6 +121,7 @@ function Navbar() {
             type="button"
             className={`theme-btn${sTheme === 'light' ? ' is-active' : ''}`}
             aria-pressed={sTheme === 'light'}
+            aria-label="Light theme"
             onClick={() => setTheme('light')}
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -94,6 +134,7 @@ function Navbar() {
             type="button"
             className={`theme-btn${sTheme === 'dark' ? ' is-active' : ''}`}
             aria-pressed={sTheme === 'dark'}
+            aria-label="Dark theme"
             onClick={() => setTheme('dark')}
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -125,6 +166,34 @@ function Navbar() {
                 <path d="M6 6l12 12M18 6L6 18" />
               </svg>
             </button>
+          </div>
+
+          <div className="info-warning" role="note">
+            <div className="info-warning-head">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3.5l9 16H3z" />
+                <path d="M12 10v4.5M12 17.5h.01" />
+              </svg>
+              <strong>Doxxer is in</strong>
+              <span className="beta-badge">BETA</span>
+            </div>
+            <p>
+              Doxxer may not work properly on mobile. Phones can remove metadata
+              (GPS location in particular) from photos before the browser can read
+              them, so results may be incomplete or empty.
+            </p>
+            <p>
+              The developer is still working on a workaround. For complete results,
+              use a laptop or PC.
+            </p>
+            {!isAcknowledged && (
+              <div className="info-warning-actions">
+                <button type="button" className="info-ack" onClick={handleAcknowledge}>
+                  I Understand
+                </button>
+                <span>Don’t show this again on this device.</span>
+              </div>
+            )}
           </div>
 
           <p className="info-lead">

@@ -172,6 +172,10 @@
   transition: color 160ms ease, border-color 160ms ease, background-color 160ms ease;
 }
 
+.info-btn {
+  white-space: nowrap;
+}
+
 .info-btn svg {
   width: 15px;
   height: 15px;
@@ -337,14 +341,17 @@
 }
 
 @media (max-width: 560px) {
-  .info-btn span {
+  /* keep "How to use" readable; the sun/moon icons carry the theme switch */
+  .theme-btn span {
     display: none;
   }
 
+  .theme-btn {
+    padding: 0 10px;
+  }
+
   .info-btn {
-    width: 36px;
-    justify-content: center;
-    padding: 0;
+    padding: 0 11px;
   }
 
   .navbar-right {
@@ -364,5 +371,134 @@
 @media (prefers-reduced-motion: reduce) {
   .info-btn {
     transition: none;
+  }
+}
+
+
+/* BETA badge */
+.beta-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  color: var(--accent-text);
+  font-family: 'Google Sans Code', ui-monospace, Menlo, monospace;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  line-height: 1.4;
+}
+
+.brand .beta-badge {
+  margin-left: -2px;
+}
+
+/* Warning card inside the How to use dialog */
+.info-warning {
+  margin-top: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: var(--drag-bg);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.info-warning-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--accent-text);
+  font-size: 13px;
+}
+
+.info-warning-head svg {
+  flex: 0 0 auto;
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.info-warning p {
+  margin: 8px 0 0;
+  color: var(--text);
+}
+
+.info-warning-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 14px;
+}
+
+.info-warning-actions span {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.info-ack {
+  min-height: 38px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--btn-bg);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  transition: background-color 160ms ease, transform 160ms ease;
+}
+
+.info-ack:hover {
+  background: var(--btn-hover);
+}
+
+.info-ack:active {
+  transform: translateY(1px);
+}
+
+.info-ack:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+
+.info-lead {
+  margin-top: 16px;
+}
+
+/* very narrow phones: keep everything on one row, then wrap as a last resort */
+@media (max-width: 420px) {
+  .brand {
+    gap: 8px;
+  }
+
+  /* the text already says what the button is, so drop the icon to save room */
+  .info-btn svg {
+    display: none;
+  }
+
+  .info-btn {
+    padding: 0 10px;
+  }
+
+  .navbar-right {
+    gap: 8px;
+  }
+}
+
+@media (max-width: 350px) {
+  .navbar {
+    flex-wrap: wrap;
+    row-gap: 10px;
+    padding: 12px 0;
+  }
+
+  .navbar-right {
+    margin-left: auto;
   }
 }
