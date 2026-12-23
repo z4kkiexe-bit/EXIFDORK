@@ -9,6 +9,7 @@ import { spawn } from "node:child_process"
 import fs from "node:fs/promises"
 import dns from "node:dns"
 import { randomUUID } from "node:crypto"
+import { StringDecoder } from "node:string_decoder"
 /* ------------------------------------------------------------------ *
  *  CONFIG (everything environment-specific comes from env variables)
  *
@@ -34,6 +35,15 @@ const vsExiftoolPath = process.env.EXIFTOOL_PATH || "exiftool"
 const vsSameSite = process.env.COOKIE_SAMESITE || "lax"
 const viSessionMaxAge = 1000 * 60 * 60 * 24 * 365 // browsers cap cookies at ~400 days anyway
 const oUsernamePattern = /^[a-zA-Z0-9_.-]{3,24}$/
+const asAllowedUploadMimes = [
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "application/pdf"
+]
+const viMaxMetadataOutputBytes = 2 * 1024 * 1024
+const viMaxActiveJobs = 4
+let viActiveJobs = 0
 
 const oCookieOptions = {
     httpOnly: true,
@@ -51,6 +61,11 @@ app.set("trust proxy", 1) // Render sits behind a proxy; needed for correct clie
 app.use(cors({ origin: asFrontendOrigins, credentials: true }))
 app.use(express.json({ limit: "10kb" }))
 app.use(cookieParser())
+app.use((req, res, next) => {
+    // Jangan biarkan browser menebak-nebak content type response JSON.
+    res.set("X-Content-Type-Options", "nosniff")
+    next()
+})
 
 const oRegisterLimiter = rateLimit({
     windowMs: 60 * 60 * 1000,
@@ -149,20 +164,73 @@ async function deleteFile(oFile) {
         console.error("Could not delete upload:", error.message)
     }
 }
+
+function sanitizeDisplayFilename(sName) {
+    const sBase = String(sName ?? "").split(/[\\/]/).pop() ?? ""
+    const sClean = sBase
+        .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "")
+        .trim()
+
+    // Batasi panjang dan jangan memotong surrogate pair di tengah jalan.
+    return Array.from(sClean || "file").slice(0, 200).join("")
+}
+
+// Jangan percaya Content-Type dari klien. Cek signature file yang benar-benar tersimpan.
+async function detectUploadedMime(sPath) {
+    const oHandle = await fs.open(sPath, "r")
+
+    try {
+        const oHeader = Buffer.alloc(16)
+        const { bytesRead } = await oHandle.read(oHeader, 0, oHeader.length, 0)
+        const oBytes = oHeader.subarray(0, bytesRead)
+
+        if (
+            oBytes.length >= 3 &&
+            oBytes[0] === 0xff &&
+            oBytes[1] === 0xd8 &&
+            oBytes[2] === 0xff
+        ) {
+            return "image/jpeg"
+        }
+
+        if (
+            oBytes.length >= 8 &&
+            oBytes.subarray(0, 8).equals(
+                Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+            )
+        ) {
+            return "image/png"
+        }
+
+        if (
+            oBytes.length >= 12 &&
+            oBytes.toString("ascii", 0, 4) === "RIFF" &&
+            oBytes.toString("ascii", 8, 12) === "WEBP"
+        ) {
+            return "image/webp"
+        }
+
+        if (oBytes.length >= 5 && oBytes.toString("ascii", 0, 5) === "%PDF-") {
+            return "application/pdf"
+        }
+
+        return null
+    } finally {
+        await oHandle.close()
+    }
+}
+
 const oUpload = multer({
     dest: "uploads/",
     limits: {
-        fileSize: 10 * 1024 * 1024
+        fileSize: 10 * 1024 * 1024,
+        files: 1,
+        fields: 5,
+        parts: 10,
+        fieldSize: 1024
     },
     fileFilter: (req, file, callback) => {
-        const asAllowList = [
-            "image/jpeg",
-            "image/png",
-            "image/webp",
-            "application/pdf"
-        ]
-
-        if (asAllowList.includes(file.mimetype)) {
+        if (asAllowedUploadMimes.includes(file.mimetype)) {
             callback(null, true)
         } else {
             callback(new Error("File type not allowed"))
@@ -256,53 +324,116 @@ app.post(
     requireSession,
     oMetadataLimiter,
     oUpload.single("file"),
-    (req, res) => {
+    async (req, res) => {
+        res.set("Cache-Control", "no-store")
+
         if (!req.file) {
             return res.status(400).json({ error: "No file uploaded" })
         }
         const oFile = req.file
-        let sOutput = ""
-        let bDone = false
 
-        const oExiftool = spawn(vsExiftoolPath, ["-j", oFile.path])
-        const oTimer = setTimeout(() => oExiftool.kill(), 15000) // never hang the free instance
-        // answer once, always delete the upload
-        async function finish(viStatus, oBody) {
-            if (bDone) return
-            bDone = true
-            clearTimeout(oTimer)
+        let sDetectedMime
+        try {
+            sDetectedMime = await detectUploadedMime(oFile.path)
+        } catch (error) {
+            console.error("Could not inspect upload:", error.message)
             await deleteFile(oFile)
-            res.status(viStatus).json(oBody)
+            return res.status(500).json({ error: "Could not inspect the file" })
         }
 
-        oExiftool.stdout.on("data", (oData) => {
-            sOutput += oData.toString()
-        })
+        if (!sDetectedMime) {
+            await deleteFile(oFile)
+            return res.status(415).json({
+                error: "File content does not match an allowed file type"
+            })
+        }
 
-        oExiftool.stderr.resume() // drain so the process can't block on a full pipe
-        oExiftool.on("error", (oError) => {
-            console.error(oError)
-            finish(500, { error: "Failed to start exiftool" })
-        })
+        if (viActiveJobs >= viMaxActiveJobs) {
+            await deleteFile(oFile)
+            return res.status(503).json({
+                error: "Server is busy. Please try again shortly."
+            })
+        }
 
-        oExiftool.on("close", (viCode) => {
-            if (viCode !== 0) {
-                return finish(500, { error: "Failed to read the file" })
+        viActiveJobs += 1
+
+        try {
+            let sOutput = ""
+            let nOutputBytes = 0
+            let bDone = false
+            let oKillTimer = null
+            const oDecoder = new StringDecoder("utf8")
+
+            const oExiftool = spawn(vsExiftoolPath, ["-j", oFile.path])
+            const oTimer = setTimeout(() => {
+                oExiftool.kill()
+                oKillTimer = setTimeout(() => oExiftool.kill("SIGKILL"), 2000)
+                oKillTimer.unref?.()
+            }, 15000) // never hang the free instance
+
+            // answer once, always delete the upload
+            async function finish(viStatus, oBody) {
+                if (bDone) return
+                bDone = true
+                viActiveJobs = Math.max(0, viActiveJobs - 1)
+                clearTimeout(oTimer)
+                if (oKillTimer) clearTimeout(oKillTimer)
+                await deleteFile(oFile)
+                if (!res.headersSent) {
+                    res.status(viStatus).json(oBody)
+                }
             }
 
-            try {
-                const oResponseMetadata = JSON.parse(sOutput)
-                finish(200, {
-                    filename: oFile.originalname,
-                    size: oFile.size,
-                    mimetype: oFile.mimetype,
-                    metadata: oResponseMetadata[0]
-                })
-            } catch (error) {
-                console.error(error.message)
-                finish(500, { error: "Failed to parse metadata" })
-            }
-        })
+            oExiftool.stdout.on("data", (oData) => {
+                nOutputBytes += oData.length
+                if (nOutputBytes > viMaxMetadataOutputBytes) {
+                    oExiftool.kill("SIGKILL")
+                    finish(413, { error: "File metadata is too large to return" })
+                    return
+                }
+                sOutput += oDecoder.write(oData)
+            })
+
+            oExiftool.stderr.resume() // drain so the process can't block on a full pipe
+            oExiftool.on("error", (oError) => {
+                console.error(oError)
+                finish(500, { error: "Failed to start exiftool" })
+            })
+
+            oExiftool.on("close", (viCode) => {
+                if (viCode !== 0) {
+                    return finish(500, { error: "Failed to read the file" })
+                }
+
+                try {
+                    sOutput += oDecoder.end()
+                    const oResponseMetadata = JSON.parse(sOutput)
+                    const oMetadata =
+                        oResponseMetadata[0] && typeof oResponseMetadata[0] === "object"
+                            ? { ...oResponseMetadata[0] }
+                            : {}
+
+                    // Jangan bocorkan path internal server ke browser.
+                    delete oMetadata.SourceFile
+                    delete oMetadata.Directory
+
+                    finish(200, {
+                        filename: sanitizeDisplayFilename(oFile.originalname),
+                        size: oFile.size,
+                        mimetype: sDetectedMime,
+                        metadata: oMetadata
+                    })
+                } catch (error) {
+                    console.error(error.message)
+                    finish(500, { error: "Failed to parse metadata" })
+                }
+            })
+        } catch (error) {
+            viActiveJobs = Math.max(0, viActiveJobs - 1)
+            await deleteFile(oFile)
+            console.error("Could not start exiftool:", error.message)
+            return res.status(500).json({ error: "Failed to start exiftool" })
+        }
     }
 )
 app.use((err, req, res, next) => {
